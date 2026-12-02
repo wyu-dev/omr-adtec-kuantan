@@ -1,4 +1,4 @@
-const CACHE_NAME = 'omr-adtec-kuantan-v7';
+const CACHE_NAME = 'omr-adtec-kuantan-v8';
 const CORE_ASSETS = [
   './',
   './index.html',

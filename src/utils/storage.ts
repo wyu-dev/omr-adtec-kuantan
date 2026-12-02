@@ -13,6 +13,7 @@ import {
   Student,
 } from '../types';
 import { clampQuestionCount } from '../omr/sheetTemplates';
+import { savePaperMedia } from './imageStore';
 
 const STORAGE_KEYS = {
   QUIZZES: 'adtec_kuantan_omr_quizzes_v2',
@@ -162,17 +163,29 @@ export function loadPapers(): GradedPaper[] {
 }
 
 export function savePapers(papers: GradedPaper[]): void {
-  try {
-    localStorage.setItem(STORAGE_KEYS.PAPERS, JSON.stringify(papers));
-  } catch {
-    const trimmed = papers.map((p, idx) =>
-      idx > 25 ? { ...p, annotatedImageDataUrl: '' } : p
-    );
-    try {
-      localStorage.setItem(STORAGE_KEYS.PAPERS, JSON.stringify(trimmed));
-    } catch {
-      // ignore
+  // Persist heavy base64 sheet images in IndexedDB (hundreds of MB local capacity, zero cloud)
+  for (const p of papers) {
+    if (p.annotatedImageDataUrl) {
+      void savePaperMedia({
+        paperId: p.id,
+        annotatedImageDataUrl: p.annotatedImageDataUrl,
+        nameCropDataUrl: p.nameCropDataUrl,
+      });
     }
+  }
+
+  // Keep lightweight metadata in localStorage (strip heavy base64 images so 200+ papers never hit 5MB quota)
+  const lightweight = papers.map((p) => ({
+    ...p,
+    annotatedImageDataUrl: '',
+    nameCropDataUrl: undefined,
+    nameLineDataUrl: undefined,
+  }));
+
+  try {
+    localStorage.setItem(STORAGE_KEYS.PAPERS, JSON.stringify(lightweight));
+  } catch {
+    // ignore storage quota errors
   }
 }
 

@@ -40,6 +40,7 @@ import {
   saveQuizzes,
   saveStudents,
 } from './utils/storage';
+import { deletePaperMedia, getAllPaperMediaMap } from './utils/imageStore';
 import { CameraScanner } from './components/CameraScanner';
 import { AnswerKeyEditor } from './components/AnswerKeyEditor';
 import { PaperReviewModal } from './components/PaperReviewModal';
@@ -111,6 +112,34 @@ export function App() {
   useEffect(() => savePapers(papers), [papers]);
   useEffect(() => saveInstructorProfile(instructor), [instructor]);
 
+  // Hydrate annotated OMR sheet images from local IndexedDB on startup
+  useEffect(() => {
+    let cancelled = false;
+    getAllPaperMediaMap().then((mediaMap) => {
+      if (cancelled || mediaMap.size === 0) return;
+      setPapers((prev) => {
+        let changed = false;
+        const next = prev.map((p) => {
+          const media = mediaMap.get(p.id);
+          if (!media) return p;
+          const needImg = !p.annotatedImageDataUrl && Boolean(media.annotatedImageDataUrl);
+          const needCrop = !p.nameCropDataUrl && Boolean(media.nameCropDataUrl);
+          if (!needImg && !needCrop) return p;
+          changed = true;
+          return {
+            ...p,
+            annotatedImageDataUrl: p.annotatedImageDataUrl || media.annotatedImageDataUrl,
+            nameCropDataUrl: p.nameCropDataUrl || media.nameCropDataUrl,
+          };
+        });
+        return changed ? next : prev;
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const activeQuiz = useMemo(
     () => quizzes.find((q) => q.id === activeQuizId) ?? quizzes[0],
     [quizzes, activeQuizId]
@@ -148,6 +177,8 @@ export function App() {
   const handleDeleteQuiz = (id: string) => {
     if (quizzes.length <= 1) return;
     const remaining = quizzes.filter((q) => q.id !== id);
+    const removedPaperIds = papers.filter((p) => p.quizId === id).map((p) => p.id);
+    removedPaperIds.forEach((pid) => void deletePaperMedia(pid));
     setQuizzes(remaining);
     setPapers((prev) => prev.filter((p) => p.quizId !== id));
     if (activeQuizId === id && remaining[0]) {
@@ -185,6 +216,7 @@ export function App() {
   }, []);
 
   const handleDeletePaper = useCallback((paperId: string) => {
+    void deletePaperMedia(paperId);
     setPapers((prev) => prev.filter((p) => p.id !== paperId));
   }, []);
 

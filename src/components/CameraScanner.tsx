@@ -3,8 +3,8 @@ import {
   AlertTriangle,
   Camera,
   CheckCircle2,
+  FileUp,
   FlipHorizontal2,
-  ImagePlus,
   Loader2,
   QrCode,
   RefreshCw,
@@ -39,6 +39,7 @@ import {
 import { generateSyntheticCameraPhoto } from '../omr/sheetRenderer';
 import { generateQuizQrDataUrl } from '../utils/qrHelper';
 import { recognizeStudentNameFromCrop } from '../utils/handwritingOcr';
+import { iterPdfPagesAsImageData } from '../utils/pdfOmrReader';
 import { playScanErrorSound, playScanSuccessSound } from '../utils/sound';
 
 interface CameraScannerProps {
@@ -102,6 +103,12 @@ export const CameraScanner: React.FC<CameraScannerProps> = ({
   const [lastPaper, setLastPaper] = useState<GradedPaper | null>(null);
   const [simUpsideDown, setSimUpsideDown] = useState(false);
   const [scanToast, setScanToast] = useState<string | null>(null);
+  const [batchProgress, setBatchProgress] = useState<{
+    current: number;
+    total: number;
+    label: string;
+  } | null>(null);
+  const [batchSummary, setBatchSummary] = useState<string | null>(null);
 
   const stopCamera = useCallback(() => {
     if (rafRef.current) cancelAnimationFrame(rafRef.current);
@@ -115,7 +122,10 @@ export const CameraScanner: React.FC<CameraScannerProps> = ({
   }, []);
 
   const handleGradedResult = useCallback(
-    (paper: GradedPaper) => {
+    (
+      paper: GradedPaper,
+      opts?: { silent?: boolean; skipAutoOcr?: boolean; suppressToast?: boolean }
+    ): GradedPaper => {
       // Auto-switch active quiz if Top-Right QR matched another quiz
       if (mode === 'grade' && paper.qrMatchedQuizId && paper.qrMatchedQuizId !== quiz.id) {
         onAutoPairedQuiz(paper.qrMatchedQuizId);
@@ -150,7 +160,7 @@ export const CameraScanner: React.FC<CameraScannerProps> = ({
         ? { ...paper, studentId: linkedStudentId }
         : paper;
 
-      if (soundEnabled) playScanSuccessSound();
+      if (soundEnabled && !opts?.silent) playScanSuccessSound();
 
       if (mode === 'key' && onKeyScanned) {
         const keyMap: Record<number, AnswerChoice[]> = {};
@@ -165,18 +175,20 @@ export const CameraScanner: React.FC<CameraScannerProps> = ({
       } else {
         onPaperGraded(enriched);
         setLastPaper(enriched);
-        const label = existingStu
-          ? existingStu.name
-          : enriched.studentCode
-            ? `NDP ${enriched.studentCode}`
-            : 'Kertas Pelajar';
-        const qrTag = enriched.qrMatchedQuizName ? ` • QR: ${enriched.qrMatchedQuizName}` : '';
-        setScanToast(
-          `${label}: ${enriched.correctCount}/${enriched.questions.length} (${Math.round(enriched.percentage)}%)${qrTag}`
-        );
+        if (!opts?.suppressToast) {
+          const label = existingStu
+            ? existingStu.name
+            : enriched.studentCode
+              ? `NDP ${enriched.studentCode}`
+              : 'Kertas Pelajar';
+          const qrTag = enriched.qrMatchedQuizName ? ` • QR: ${enriched.qrMatchedQuizName}` : '';
+          setScanToast(
+            `${label}: ${enriched.correctCount}/${enriched.questions.length} (${Math.round(enriched.percentage)}%)${qrTag}`
+          );
+        }
 
         // Run Handwriting OCR asynchronously on the isolated NAMA strip
-        if (enableOcr && enriched.nameLineDataUrl) {
+        if (enableOcr && !opts?.skipAutoOcr && enriched.nameLineDataUrl) {
           setOcrRunning(true);
           recognizeStudentNameFromCrop(enriched.nameLineDataUrl)
             .then((ocrName) => {
@@ -207,10 +219,12 @@ export const CameraScanner: React.FC<CameraScannerProps> = ({
         }
       }
 
-      if (continuousMode) {
+      if (continuousMode && !opts?.suppressToast) {
         cooldownUntilRef.current = performance.now() + 2400;
         setTimeout(() => setScanToast(null), 2200);
       }
+
+      return enriched;
     },
     [
       mode,
@@ -473,40 +487,182 @@ export const CameraScanner: React.FC<CameraScannerProps> = ({
   }, [stopCamera]);
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+    const files = Array.from(e.target.files ?? []);
+    if (files.length === 0) return;
+
     setBusy(true);
     setCameraError(null);
-    try {
-      const bitmap = await createImageBitmap(file);
-      const maxDim = 1600;
-      const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
-      const w = Math.round(bitmap.width * scale);
-      const h = Math.round(bitmap.height * scale);
-      const c = document.createElement('canvas');
-      c.width = w;
-      c.height = h;
-      const ctx = c.getContext('2d')!;
-      ctx.drawImage(bitmap, 0, 0, w, h);
-      const imgData = ctx.getImageData(0, 0, w, h);
+    setBatchSummary(null);
 
-      const corners = detectFullFrameFiducials(imgData.data, w, h);
-      if (!corners) {
-        if (soundEnabled) playScanErrorSound();
-        setCameraError(
-          'Gagal mengesan kesemua 4 petak penjuru hitam. Pastikan keseluruhan borang kelihatan jelas.'
-        );
-      } else {
-        const paper = processAndGradeSheet(imgData, corners, template, quiz, 140, {
-          allQuizzes,
-          instructor,
-          allowQrAutoPair: mode === 'grade',
-        });
-        handleGradedResult(paper);
+    const hasPdf = files.some(
+      (f) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')
+    );
+    const isMultiItem = hasPdf || files.length > 1;
+
+    let totalProcessed = 0;
+    let totalSucceeded = 0;
+    const failedLabels: string[] = [];
+
+    const runSequentialOcrIfEnabled = async (graded: GradedPaper) => {
+      if (!enableOcr || mode !== 'grade' || !graded.nameLineDataUrl) return;
+      const existingStu = graded.studentCode
+        ? students.find((s) => s.studentCode === graded.studentCode)
+        : undefined;
+      if (existingStu) return; // Already in roster with verified name
+      try {
+        setOcrRunning(true);
+        const ocrName = await recognizeStudentNameFromCrop(graded.nameLineDataUrl);
+        if (!ocrName) return;
+        let finalStudentId = graded.studentId;
+        if (graded.studentCode && !graded.studentCode.includes('_')) {
+          finalStudentId = onUpsertStudentFromScan({
+            studentCode: graded.studentCode,
+            name: ocrName,
+            course: graded.detectedCourse,
+            semester: graded.detectedSemester,
+          });
+        }
+        const updatedPaper: GradedPaper = {
+          ...graded,
+          ocrName,
+          studentId: finalStudentId,
+          studentNameOverride: graded.studentNameOverride || ocrName,
+        };
+        onPaperUpdated(updatedPaper);
+        setLastPaper((prev) => (prev?.id === updatedPaper.id ? updatedPaper : prev));
+      } finally {
+        setOcrRunning(false);
+      }
+    };
+
+    try {
+      for (let fIdx = 0; fIdx < files.length; fIdx++) {
+        const file = files[fIdx];
+        const isPdf =
+          file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+
+        if (isPdf) {
+          for await (const page of iterPdfPagesAsImageData(file)) {
+            totalProcessed++;
+            setBatchProgress({
+              current: page.pageNumber,
+              total: page.totalPages,
+              label: `Memproses PDF "${file.name}" — Halaman ${page.pageNumber} / ${page.totalPages}`,
+            });
+            // Yield so browser paints live progress smoothly
+            await new Promise((resolve) => setTimeout(resolve, 0));
+
+            const corners = detectFullFrameFiducials(
+              page.imageData.data,
+              page.width,
+              page.height
+            );
+            if (!corners) {
+              failedLabels.push(`${file.name} (Hal. ${page.pageNumber})`);
+              continue;
+            }
+
+            const paper = processAndGradeSheet(
+              page.imageData,
+              corners,
+              template,
+              quiz,
+              150,
+              {
+                allQuizzes,
+                instructor,
+                allowQrAutoPair: mode === 'grade',
+              }
+            );
+            const enriched = handleGradedResult(paper, {
+              silent: true,
+              skipAutoOcr: true,
+              suppressToast: page.totalPages > 1 || files.length > 1,
+            });
+            totalSucceeded++;
+            await runSequentialOcrIfEnabled(enriched);
+
+            // Answer-key mode only imports 1 sheet
+            if (mode === 'key') break;
+          }
+        } else {
+          totalProcessed++;
+          if (isMultiItem) {
+            setBatchProgress({
+              current: fIdx + 1,
+              total: files.length,
+              label: `Memproses gambar ${fIdx + 1} / ${files.length}: ${file.name}`,
+            });
+            await new Promise((resolve) => setTimeout(resolve, 0));
+          }
+
+          const bitmap = await createImageBitmap(file);
+          const maxDim = 1600;
+          const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
+          const w = Math.round(bitmap.width * scale);
+          const h = Math.round(bitmap.height * scale);
+          const c = document.createElement('canvas');
+          c.width = w;
+          c.height = h;
+          const ctx = c.getContext('2d')!;
+          ctx.drawImage(bitmap, 0, 0, w, h);
+          const imgData = ctx.getImageData(0, 0, w, h);
+
+          const corners = detectFullFrameFiducials(imgData.data, w, h);
+          if (!corners) {
+            failedLabels.push(file.name);
+            if (!isMultiItem) {
+              if (soundEnabled) playScanErrorSound();
+              setCameraError(
+                'Gagal mengesan kesemua 4 petak penjuru hitam. Pastikan keseluruhan borang kelihatan jelas.'
+              );
+            }
+          } else {
+            const paper = processAndGradeSheet(imgData, corners, template, quiz, 140, {
+              allQuizzes,
+              instructor,
+              allowQrAutoPair: mode === 'grade',
+            });
+            const enriched = handleGradedResult(paper, {
+              silent: isMultiItem,
+              skipAutoOcr: isMultiItem,
+              suppressToast: isMultiItem,
+            });
+            totalSucceeded++;
+            if (isMultiItem) {
+              await runSequentialOcrIfEnabled(enriched);
+            }
+            if (mode === 'key') break;
+          }
+        }
+      }
+
+      if (isMultiItem) {
+        if (totalSucceeded > 0) {
+          if (soundEnabled) playScanSuccessSound();
+          const failNote =
+            failedLabels.length > 0
+              ? ` • ${failedLabels.length} halaman gagal dikesan (${failedLabels.slice(0, 4).join(', ')}${failedLabels.length > 4 ? '…' : ''})`
+              : '';
+          const msg = `Selesai semak kelompok: ${totalSucceeded} / ${totalProcessed} helaian OMR berjaya disemak.${failNote}`;
+          setBatchSummary(msg);
+          setScanToast(
+            `Kelompok selesai: ${totalSucceeded}/${totalProcessed} kertas OMR disemak`
+          );
+        } else {
+          if (soundEnabled) playScanErrorSound();
+          setCameraError(
+            `Tiada borang OMR dapat dikesan daripada ${totalProcessed} halaman PDF/gambar. Pastikan setiap halaman mempunyai 4 petak hitam penjuru yang jelas.`
+          );
+        }
       }
     } catch (err) {
-      setCameraError(err instanceof Error ? err.message : 'Gagal memproses gambar');
+      if (soundEnabled) playScanErrorSound();
+      setCameraError(
+        err instanceof Error ? err.message : 'Gagal memproses fail PDF atau gambar'
+      );
     } finally {
+      setBatchProgress(null);
       setBusy(false);
       e.target.value = '';
     }
@@ -641,13 +797,23 @@ export const CameraScanner: React.FC<CameraScannerProps> = ({
             </button>
           )}
 
-          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-700 transition active:scale-95 hover:bg-slate-50 sm:text-sm">
-            <ImagePlus className="h-4 w-4 text-sky-600" />
-            Muat Naik
+          <label
+            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-sky-200 bg-sky-50 px-3 py-2.5 text-xs font-bold text-sky-900 transition active:scale-95 hover:bg-sky-100 sm:text-sm ${
+              busy ? 'pointer-events-none opacity-60' : ''
+            }`}
+            title="Muat naik 1 atau banyak gambar OMR, atau fail PDF banyak halaman daripada scanner ADF"
+          >
+            {busy && batchProgress ? (
+              <Loader2 className="h-4 w-4 animate-spin text-sky-700" />
+            ) : (
+              <FileUp className="h-4 w-4 text-sky-700" />
+            )}
+            Muat Naik PDF / Gambar
             <input
               type="file"
-              accept="image/*"
-              capture="environment"
+              accept="image/*,application/pdf,.pdf"
+              multiple
+              disabled={busy}
               onChange={handleFileUpload}
               className="hidden"
             />
@@ -748,6 +914,41 @@ export const CameraScanner: React.FC<CameraScannerProps> = ({
           )}
         </div>
       </div>
+
+      {batchProgress && (
+        <div className="space-y-2 rounded-xl border border-sky-200 bg-sky-50 p-3 text-xs text-sky-950 shadow-xs">
+          <div className="flex items-center justify-between gap-2 font-bold">
+            <span className="inline-flex items-center gap-2">
+              <Loader2 className="h-4 w-4 animate-spin text-sky-700" />
+              {batchProgress.label}
+            </span>
+            <span className="font-mono text-sky-700">
+              {Math.round((batchProgress.current / Math.max(1, batchProgress.total)) * 100)}%
+            </span>
+          </div>
+          <div className="h-2 w-full overflow-hidden rounded-full bg-sky-200">
+            <div
+              className="h-full rounded-full bg-sky-600 transition-all duration-200"
+              style={{
+                width: `${Math.min(100, Math.round((batchProgress.current / Math.max(1, batchProgress.total)) * 100))}%`,
+              }}
+            />
+          </div>
+        </div>
+      )}
+
+      {batchSummary && !batchProgress && (
+        <div className="flex items-center justify-between gap-2 rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2.5 text-xs font-semibold text-blue-950">
+          <span>{batchSummary}</span>
+          <button
+            type="button"
+            onClick={() => setBatchSummary(null)}
+            className="shrink-0 rounded-lg bg-blue-100 px-2 py-0.5 text-[11px] font-bold text-blue-800 hover:bg-blue-200"
+          >
+            Tutup
+          </button>
+        </div>
+      )}
 
       {cameraError && (
         <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
@@ -996,7 +1197,7 @@ export const CameraScanner: React.FC<CameraScannerProps> = ({
               <SquareCheckBig className="mb-3 h-10 w-10 text-slate-300" />
               <p className="text-sm font-semibold text-slate-600">Tiada kertas diimbas lagi</p>
               <p className="mt-1 max-w-xs text-xs text-slate-400">
-                Buka kamera, muat naik gambar, atau tekan <strong>Simulasi</strong> untuk menguji QR Auto-Padan, OCR Nama, NDP 8 digit, Kursus, Semester, dan semakan automatik.
+                Buka kamera, muat naik fail <strong>PDF banyak halaman</strong> dari scanner, muat naik gambar, atau tekan <strong>Simulasi</strong> untuk menguji QR Auto-Padan dan semakan automatik.
               </p>
             </div>
           )}

@@ -1,7 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import {
+  FileDown,
   FileSpreadsheet,
   Filter,
+  Loader2,
   Printer,
   RotateCcw,
   Search,
@@ -25,6 +27,10 @@ import {
   buildStudentGradebookRows,
   exportGradebookToExcel,
 } from '../utils/gradebookExport';
+import {
+  AnnotatedPdfEntry,
+  downloadGradedSheetsPdf,
+} from '../utils/pdfReportGenerator';
 
 interface StudentsManagerProps {
   students: Student[];
@@ -52,7 +58,10 @@ export const StudentsManager: React.FC<StudentsManagerProps> = ({
   // Filters
   const [filterCourse, setFilterCourse] = useState<string>('ALL');
   const [filterSemester, setFilterSemester] = useState<string>('ALL');
+  const [filterQuizId, setFilterQuizId] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
+  const [pdfBusy, setPdfBusy] = useState(false);
+  const [pdfStatus, setPdfStatus] = useState<string | null>(null);
 
   const filteredStudents = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -70,15 +79,107 @@ export const StudentsManager: React.FC<StudentsManagerProps> = ({
     [quizzes]
   );
 
-  // Aggregate scores across ALL quizzes by 8-digit No. NDP
-  const gradebookRows = useMemo(
-    () => buildStudentGradebookRows(filteredStudents, orderedQuizzes, papers),
-    [filteredStudents, orderedQuizzes, papers]
+  const visibleQuizzes = useMemo(
+    () =>
+      filterQuizId === 'ALL'
+        ? orderedQuizzes
+        : orderedQuizzes.filter((q) => q.id === filterQuizId),
+    [orderedQuizzes, filterQuizId]
   );
+
+  // Aggregate scores across selected quizzes by 8-digit No. NDP
+  const gradebookRows = useMemo(
+    () => buildStudentGradebookRows(filteredStudents, visibleQuizzes, papers),
+    [filteredStudents, visibleQuizzes, papers]
+  );
+
+  // Collect every graded paper matching the current Kursus / Semester / Penilaian / Carian filter
+  // for multi-page annotated PDF download (identical to Simulation visual output).
+  const filteredPdfEntries = useMemo<AnnotatedPdfEntry[]>(() => {
+    const qLower = searchQuery.trim().toLowerCase();
+    const quizMap = new Map(orderedQuizzes.map((q) => [q.id, q]));
+    const paperMap = new Map(papers.map((p) => [p.id, p]));
+    const visibleQuizIds = new Set(visibleQuizzes.map((q) => q.id));
+
+    const seenPaperIds = new Set<string>();
+    const entries: AnnotatedPdfEntry[] = [];
+
+    // 1. Add papers linked to filtered students in the gradebook
+    for (const row of gradebookRows) {
+      for (const q of visibleQuizzes) {
+        const cell = row.byQuiz[q.id];
+        if (!cell) continue;
+        const paper = paperMap.get(cell.paperId);
+        if (!paper || seenPaperIds.has(paper.id)) continue;
+        seenPaperIds.add(paper.id);
+        entries.push({ paper, student: row.student, quiz: q });
+      }
+    }
+
+    // 2. Also include any scanned paper matching active filters even if NDP wasn't complete on roster
+    for (const p of papers) {
+      if (seenPaperIds.has(p.id)) continue;
+      if (!visibleQuizIds.has(p.quizId)) continue;
+      const stu = students.find(
+        (s) => s.id === p.studentId || (p.studentCode && s.studentCode === p.studentCode)
+      );
+      const effCourse = p.detectedCourse || stu?.course || '';
+      const effSem = p.detectedSemester || stu?.semester || '';
+      const effName = (p.studentNameOverride || stu?.name || p.ocrName || '').toLowerCase();
+      const effCode = p.studentCode || stu?.studentCode || '';
+
+      if (filterCourse !== 'ALL' && effCourse !== filterCourse) continue;
+      if (filterSemester !== 'ALL' && effSem !== filterSemester) continue;
+      if (qLower && !effName.includes(qLower) && !effCode.includes(qLower)) continue;
+
+      seenPaperIds.add(p.id);
+      entries.push({ paper: p, student: stu, quiz: quizMap.get(p.quizId) });
+    }
+
+    // Sort cleanly by Kursus -> Semester -> Nama Pelajar -> Penilaian
+    entries.sort((a, b) => {
+      const cA = a.paper.detectedCourse || a.student?.course || 'ZZZ';
+      const cB = b.paper.detectedCourse || b.student?.course || 'ZZZ';
+      if (cA !== cB) return cA.localeCompare(cB);
+
+      const sA = a.paper.detectedSemester || a.student?.semester || '9';
+      const sB = b.paper.detectedSemester || b.student?.semester || '9';
+      if (sA !== sB) return sA.localeCompare(sB);
+
+      const nA = (
+        a.paper.studentNameOverride ||
+        a.student?.name ||
+        a.paper.ocrName ||
+        a.paper.studentCode ||
+        ''
+      ).toLowerCase();
+      const nB = (
+        b.paper.studentNameOverride ||
+        b.student?.name ||
+        b.paper.ocrName ||
+        b.paper.studentCode ||
+        ''
+      ).toLowerCase();
+      if (nA !== nB) return nA.localeCompare(nB);
+
+      return (a.quiz?.name ?? '').localeCompare(b.quiz?.name ?? '');
+    });
+
+    return entries;
+  }, [
+    gradebookRows,
+    visibleQuizzes,
+    orderedQuizzes,
+    papers,
+    students,
+    filterCourse,
+    filterSemester,
+    searchQuery,
+  ]);
 
   const classAverages = useMemo(() => {
     const perQuiz: Record<string, number | null> = {};
-    for (const q of orderedQuizzes) {
+    for (const q of visibleQuizzes) {
       const vals = gradebookRows
         .map((r) => r.byQuiz[q.id]?.percentage)
         .filter((v): v is number => typeof v === 'number');
@@ -95,10 +196,13 @@ export const StudentsManager: React.FC<StudentsManagerProps> = ({
         ? Math.round((overallVals.reduce((a, b) => a + b, 0) / overallVals.length) * 10) / 10
         : null;
     return { perQuiz, overall };
-  }, [gradebookRows, orderedQuizzes]);
+  }, [gradebookRows, visibleQuizzes]);
 
   const hasActiveFilter =
-    filterCourse !== 'ALL' || filterSemester !== 'ALL' || searchQuery.trim().length > 0;
+    filterCourse !== 'ALL' ||
+    filterSemester !== 'ALL' ||
+    filterQuizId !== 'ALL' ||
+    searchQuery.trim().length > 0;
 
   const handleAdd = (e: React.FormEvent) => {
     e.preventDefault();
@@ -141,11 +245,47 @@ export const StudentsManager: React.FC<StudentsManagerProps> = ({
   const handleExportExcel = () => {
     exportGradebookToExcel({
       rows: gradebookRows,
-      quizzes: orderedQuizzes,
+      quizzes: visibleQuizzes,
       filterCourse,
       filterSemester,
       instructorName: instructor.name,
     });
+  };
+
+  const handleDownloadGradedPdf = async () => {
+    if (filteredPdfEntries.length === 0) {
+      setPdfStatus('Tiada kertas OMR yang telah disemak untuk tapisan semasa.');
+      return;
+    }
+    setPdfBusy(true);
+    setPdfStatus(null);
+    try {
+      const selectedQuiz = orderedQuizzes.find((q) => q.id === filterQuizId);
+      const res = await downloadGradedSheetsPdf({
+        entries: filteredPdfEntries,
+        filterCourse,
+        filterSemester,
+        filterQuizName: selectedQuiz?.name,
+        instructor,
+      });
+      if (res.exportedPages === 0) {
+        setPdfStatus(
+          'Imej kertas semakan tidak ditemui dalam simpanan lokal untuk rekod tapisan ini. Sila imbas semula kertas pelajar tersebut.'
+        );
+      } else {
+        const skipMsg =
+          res.skippedWithoutImage > 0
+            ? ` (${res.skippedWithoutImage} rekod lama tanpa imej dilangkau)`
+            : '';
+        setPdfStatus(
+          `Berjaya menjana & memuat turun PDF Semakan (${res.exportedPages} halaman pelajar).${skipMsg}`
+        );
+      }
+    } catch (err) {
+      setPdfStatus(err instanceof Error ? err.message : 'Gagal menjana fail PDF semakan.');
+    } finally {
+      setPdfBusy(false);
+    }
   };
 
   const handlePrintReport = () => {
@@ -167,7 +307,7 @@ export const StudentsManager: React.FC<StudentsManagerProps> = ({
                 Pelajar &amp; Rekod Markah Terkumpul (Mengikut No. NDP)
               </h2>
               <p className="text-xs text-slate-500">
-                Semua markah ujian pelajar dikumpulkan secara automatik berdasarkan 8 digit No. NDP. Tapis mengikut Kursus/Semester untuk eksport Excel atau cetak.
+                Semua markah penilaian pelajar dikumpulkan mengikut 8 digit No. NDP. Tapis mengikut Kursus, Semester, Penilaian atau carian untuk muat turun PDF kertas semakan (tanda hijau/merah), Excel atau cetak.
               </p>
             </div>
           </div>
@@ -269,6 +409,20 @@ export const StudentsManager: React.FC<StudentsManagerProps> = ({
             ))}
           </select>
 
+          <select
+            aria-label="Tapis mengikut Penilaian"
+            value={filterQuizId}
+            onChange={(e) => setFilterQuizId(e.target.value)}
+            className="max-w-[200px] rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-800 focus:border-blue-600 focus:outline-none"
+          >
+            <option value="ALL">Semua Penilaian</option>
+            {orderedQuizzes.map((q) => (
+              <option key={q.id} value={q.id}>
+                {q.name}
+              </option>
+            ))}
+          </select>
+
           <div className="relative flex-1 min-w-[150px]">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
             <input
@@ -287,6 +441,7 @@ export const StudentsManager: React.FC<StudentsManagerProps> = ({
               onClick={() => {
                 setFilterCourse('ALL');
                 setFilterSemester('ALL');
+                setFilterQuizId('ALL');
                 setSearchQuery('');
               }}
               className="inline-flex items-center gap-1 rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100"
@@ -299,10 +454,26 @@ export const StudentsManager: React.FC<StudentsManagerProps> = ({
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5">
           <span className="rounded-full bg-blue-50 px-3 py-1 text-[11px] font-bold text-blue-800">
-            Menunjukkan {gradebookRows.length} / {students.length} pelajar • {orderedQuizzes.length} penilaian
+            {gradebookRows.length} / {students.length} pelajar • {visibleQuizzes.length} penilaian • {filteredPdfEntries.length} kertas disemak
           </span>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleDownloadGradedPdf}
+              disabled={pdfBusy || filteredPdfEntries.length === 0}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition active:scale-95 hover:bg-rose-700 disabled:opacity-50"
+              title="Muat turun PDF banyak halaman mengandungi kertas jawapan bertanda betul (hijau), salah (merah), peratus & nama pengajar bagi semua pelajar dalam tapisan ini"
+            >
+              {pdfBusy ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <FileDown className="h-4 w-4" />
+              )}
+              {pdfBusy
+                ? 'Menjana PDF…'
+                : `Muat Turun PDF Semakan (${filteredPdfEntries.length})`}
+            </button>
             <button
               type="button"
               onClick={handleExportExcel}
@@ -323,6 +494,19 @@ export const StudentsManager: React.FC<StudentsManagerProps> = ({
             </button>
           </div>
         </div>
+
+        {pdfStatus && (
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50/70 px-3 py-2 text-xs font-semibold text-rose-900">
+            <span>{pdfStatus}</span>
+            <button
+              type="button"
+              onClick={() => setPdfStatus(null)}
+              className="shrink-0 rounded-lg bg-white px-2 py-0.5 text-[11px] font-bold text-rose-700 ring-1 ring-rose-200 hover:bg-rose-100"
+            >
+              Tutup
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Printable Official ADTEC Gradebook Wrapper */}
@@ -348,7 +532,7 @@ export const StudentsManager: React.FC<StudentsManagerProps> = ({
             <span>Kursus: {courseDisplay}</span>
             <span>Semester: {semDisplay}</span>
             <span>Bilangan Pelajar: {gradebookRows.length}</span>
-            <span>Bilangan Penilaian: {orderedQuizzes.length}</span>
+            <span>Bilangan Penilaian: {visibleQuizzes.length}</span>
           </div>
         </div>
 
@@ -362,7 +546,7 @@ export const StudentsManager: React.FC<StudentsManagerProps> = ({
                 <th className="px-3 py-3 min-w-[160px]">Nama Pelajar</th>
                 <th className="px-3 py-3">Kursus</th>
                 <th className="px-3 py-3">Sem</th>
-                {orderedQuizzes.map((q, qIdx) => (
+                {visibleQuizzes.map((q, qIdx) => (
                   <th
                     key={q.id}
                     className="px-3 py-3 text-center min-w-[105px]"
@@ -411,7 +595,7 @@ export const StudentsManager: React.FC<StudentsManagerProps> = ({
                     )}
                   </td>
 
-                  {orderedQuizzes.map((q) => {
+                  {visibleQuizzes.map((q) => {
                     const cell = row.byQuiz[q.id];
                     if (!cell) {
                       return (
@@ -464,7 +648,7 @@ export const StudentsManager: React.FC<StudentsManagerProps> = ({
               {gradebookRows.length === 0 && (
                 <tr>
                   <td
-                    colSpan={7 + orderedQuizzes.length}
+                    colSpan={7 + visibleQuizzes.length}
                     className="px-4 py-8 text-center text-slate-400"
                   >
                     Tiada pelajar sepadan dengan tapisan dipilih.
@@ -480,7 +664,7 @@ export const StudentsManager: React.FC<StudentsManagerProps> = ({
                   <td colSpan={5} className="px-3 py-2.5 text-right uppercase tracking-wide text-[11px]">
                     Purata Kelas ({courseDisplay} • {semDisplay}):
                   </td>
-                  {orderedQuizzes.map((q) => (
+                  {visibleQuizzes.map((q) => (
                     <td key={q.id} className="px-3 py-2.5 text-center font-mono text-blue-900">
                       {classAverages.perQuiz[q.id] !== null
                         ? `${classAverages.perQuiz[q.id]}%`
