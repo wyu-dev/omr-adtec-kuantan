@@ -307,7 +307,7 @@ export const StudentsManager: React.FC<StudentsManagerProps> = ({
                 Pelajar &amp; Rekod Markah Terkumpul (Mengikut No. NDP)
               </h2>
               <p className="text-xs text-slate-500">
-                Semua markah penilaian pelajar dikumpulkan mengikut 8 digit No. NDP. Tapis mengikut Kursus, Semester, Penilaian atau carian untuk muat turun PDF kertas semakan (tanda hijau/merah), Excel atau cetak.
+                Semua markah penilaian pelajar dikumpulkan mengikut 8 digit No. NDP. Tapis mengikut Kursus, Semester, Penilaian atau carian untuk muat turun PDF kertas semakan (tanda ✓ hijau / ✗ merah), Excel atau cetak.
               </p>
             </div>
           </div>
@@ -605,11 +605,9 @@ export const StudentsManager: React.FC<StudentsManagerProps> = ({
                       );
                     }
                     const colorCls =
-                      cell.percentage >= 70
+                      cell.percentage >= 60
                         ? 'text-emerald-700 bg-emerald-50 ring-emerald-200'
-                        : cell.percentage >= 50
-                          ? 'text-amber-700 bg-amber-50 ring-amber-200'
-                          : 'text-rose-700 bg-rose-50 ring-rose-200';
+                        : 'text-rose-700 bg-rose-50 ring-rose-200';
                     return (
                       <td key={q.id} className="px-2 py-2 text-center">
                         <button

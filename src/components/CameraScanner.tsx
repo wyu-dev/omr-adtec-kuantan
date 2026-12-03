@@ -1131,11 +1131,7 @@ export const CameraScanner: React.FC<CameraScannerProps> = ({
                   <div className="text-[10px] font-medium text-slate-500">Peratus</div>
                   <div
                     className={`text-base font-extrabold sm:text-lg ${
-                      displayedPaper.percentage >= 70
-                        ? 'text-emerald-600'
-                        : displayedPaper.percentage >= 50
-                          ? 'text-amber-600'
-                          : 'text-rose-600'
+                      displayedPaper.percentage >= 60 ? 'text-emerald-600' : 'text-rose-600'
                     }`}
                   >
                     {Math.round(displayedPaper.percentage)}%
@@ -1166,11 +1162,14 @@ export const CameraScanner: React.FC<CameraScannerProps> = ({
 
               {/* Legend */}
               <div className="flex flex-wrap items-center gap-2.5 text-[10.5px] font-medium text-slate-600">
-                <span className="inline-flex items-center gap-1">
-                  <span className="h-2.5 w-2.5 rounded-full bg-emerald-600" /> Betul ({displayedPaper.correctCount})
+                <span className="inline-flex items-center gap-1 font-bold text-emerald-700">
+                  <span className="text-xs leading-none">✓</span> Betul ({displayedPaper.correctCount})
+                </span>
+                <span className="inline-flex items-center gap-1 font-bold text-red-600">
+                  <span className="text-xs leading-none">✗</span> Salah ({displayedPaper.wrongCount})
                 </span>
                 <span className="inline-flex items-center gap-1">
-                  <span className="h-2.5 w-2.5 rounded-full bg-red-600" /> Salah ({displayedPaper.wrongCount})
+                  <span className="h-2.5 w-2.5 rounded-full border-2 border-amber-500" /> Skema
                 </span>
                 <span className="inline-flex items-center gap-1">
                   <span className="h-2.5 w-2.5 rounded-full bg-sky-600" /> NDP

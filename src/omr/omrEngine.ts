@@ -1037,11 +1037,75 @@ export function processAndGradeSheet(
     }
   }
 
+  // Helper: draw oversized Check Mark (✓) or Cross (✗) with crisp white halo
+  // so correct vs wrong marks stay unmistakable even on black-and-white printers!
+  const drawCheckMark = (cx: number, cy: number, r: number) => {
+    const x1 = cx - r * 1.02;
+    const y1 = cy + r * 0.06;
+    const x2 = cx - r * 0.22;
+    const y2 = cy + r * 0.92;
+    const x3 = cx + r * 1.28;
+    const y3 = cy - r * 1.12;
+
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    // White halo outline for sharp contrast over dark pencil fill & monochrome prints
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.lineTo(x3, y3);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.96)';
+    ctx.lineWidth = Math.max(6.8, r * 0.56);
+    ctx.stroke();
+
+    // Bold green check mark stroke
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.lineTo(x3, y3);
+    ctx.strokeStyle = '#16a34a';
+    ctx.lineWidth = Math.max(3.8, r * 0.34);
+    ctx.stroke();
+    ctx.restore();
+  };
+
+  const drawCrossMark = (cx: number, cy: number, r: number) => {
+    const d = r * 1.15;
+
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    // White halo outline for sharp contrast over dark pencil fill & monochrome prints
+    ctx.beginPath();
+    ctx.moveTo(cx - d, cy - d);
+    ctx.lineTo(cx + d, cy + d);
+    ctx.moveTo(cx + d, cy - d);
+    ctx.lineTo(cx - d, cy + d);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.96)';
+    ctx.lineWidth = Math.max(6.8, r * 0.56);
+    ctx.stroke();
+
+    // Bold red X stroke
+    ctx.beginPath();
+    ctx.moveTo(cx - d, cy - d);
+    ctx.lineTo(cx + d, cy + d);
+    ctx.moveTo(cx + d, cy - d);
+    ctx.lineTo(cx - d, cy + d);
+    ctx.strokeStyle = '#dc2626';
+    ctx.lineWidth = Math.max(3.8, r * 0.34);
+    ctx.stroke();
+    ctx.restore();
+  };
+
   // Draw Question grading markers
   for (let i = 0; i < template.questions.length; i++) {
     const qRow = template.questions[i];
     const det = questions[i];
 
+    // Show expected answer ring (amber) when student answered wrong or left blank
     if (!det.isCorrect && det.expectedAnswers.length > 0) {
       for (const exp of det.expectedAnswers) {
         const b = qRow.bubbles[exp];
@@ -1056,19 +1120,22 @@ export function processAndGradeSheet(
     for (const sel of det.selected) {
       const b = qRow.bubbles[sel];
       const hasKey = det.expectedAnswers.length > 0;
-      const color = !hasKey ? '#2563eb' : det.isCorrect ? '#16a34a' : '#dc2626';
-      const fill = !hasKey
-        ? 'rgba(37, 99, 235, 0.28)'
-        : det.isCorrect
-          ? 'rgba(22, 163, 74, 0.30)'
-          : 'rgba(220, 38, 38, 0.30)';
-      ctx.strokeStyle = color;
-      ctx.fillStyle = fill;
-      ctx.lineWidth = 3.5;
-      ctx.beginPath();
-      ctx.arc(b.x, b.y, b.r + 3, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
+      if (!hasKey) {
+        // Scanning answer key (no grading yet): blue highlight ring
+        ctx.strokeStyle = '#2563eb';
+        ctx.fillStyle = 'rgba(37, 99, 235, 0.28)';
+        ctx.lineWidth = 3.5;
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, b.r + 3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      } else if (det.isCorrect) {
+        // Correct answer: oversized green check mark (✓)
+        drawCheckMark(b.x, b.y, b.r);
+      } else {
+        // Wrong answer: oversized red cross (✗)
+        drawCrossMark(b.x, b.y, b.r);
+      }
     }
   }
 
@@ -1088,13 +1155,17 @@ export function processAndGradeSheet(
   }
 
   // Render both correct count (e.g. 20/25) and percentage (e.g. 80%) cleanly inside the split bottom-right KEPUTUSAN MARKAH box
+  // Rule: >= 60% green, < 60% red
   const pct = maxScore > 0 ? Math.round((score / maxScore) * 1000) / 10 : 0;
   const sc = template.scoreBoxRect;
   const midX = sc.x + Math.round(sc.w * 0.5);
   const leftCx = sc.x + (midX - sc.x) / 2;
   const rightCx = midX + (sc.x + sc.w - midX) / 2;
+  const isPass = pct >= 60;
+  const scoreBg = maxScore > 0 ? (isPass ? '#f0fdf4' : '#fef2f2') : '#ffffff';
+  const scoreColor = isPass ? '#15803d' : '#dc2626';
 
-  ctx.fillStyle = '#ffffff';
+  ctx.fillStyle = scoreBg;
   ctx.fillRect(sc.x + 3, sc.y + 35, midX - sc.x - 5, sc.h - 38);
   ctx.fillRect(midX + 2, sc.y + 35, sc.x + sc.w - midX - 5, sc.h - 38);
 
@@ -1103,13 +1174,18 @@ export function processAndGradeSheet(
   const valY = sc.y + 51;
 
   if (maxScore > 0) {
-    ctx.fillStyle = '#0f172a';
+    ctx.fillStyle = scoreColor;
     ctx.font = 'bold 21px sans-serif';
     ctx.fillText(`${correctCount}/${template.questionCount}`, leftCx, valY);
 
-    ctx.fillStyle = pct >= 70 ? '#15803d' : pct >= 50 ? '#d97706' : '#dc2626';
+    ctx.fillStyle = scoreColor;
     ctx.font = 'bold 22px sans-serif';
     ctx.fillText(`${Math.round(pct)}%`, rightCx, valY);
+
+    // Highlight KEPUTUSAN MARKAH box border green (>= 60%) or red (< 60%)
+    ctx.strokeStyle = scoreColor;
+    ctx.lineWidth = 2.5;
+    ctx.strokeRect(sc.x + 1, sc.y + 1, sc.w - 2, sc.h - 2);
   } else {
     ctx.fillStyle = '#1e3a8a';
     ctx.font = 'bold 16px sans-serif';

@@ -556,11 +556,7 @@ export function App() {
                         <div className="text-right">
                           <div
                             className={`text-lg font-extrabold ${
-                              p.percentage >= 70
-                                ? 'text-emerald-600'
-                                : p.percentage >= 50
-                                  ? 'text-amber-600'
-                                  : 'text-rose-600'
+                              p.percentage >= 60 ? 'text-emerald-600' : 'text-rose-600'
                             }`}
                           >
                             {Math.round(p.percentage)}%

@@ -92,7 +92,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
     {
       num: '05',
       title: 'Semak Visual, Sunting & Analisis Item',
-      desc: 'Setiap kertas disemak memaparkan bulatan hijau (betul), merah (salah), kuning (jawapan skema), serta kotak KEPUTUSAN MARKAH (cth: 20/25 & 80%). Klik mana-mana soalan untuk sunting manual dan lihat graf taburan A–D di tab Analisis.',
+      desc: 'Setiap kertas disemak memaparkan tanda ✓ hijau (betul), ✗ merah (salah) yang jelas walaupun dicetak hitam-putih, bulatan kuning (jawapan skema), serta kotak KEPUTUSAN MARKAH (hijau ≥ 60%, merah < 60%).',
       tip: 'Mudah mengesan soalan paling sukar dijawab pelajar.',
       icon: <BarChart3 className="h-5 w-5" />,
       color: 'bg-sky-600 text-white',

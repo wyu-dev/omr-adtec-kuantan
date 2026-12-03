@@ -117,11 +117,10 @@ export async function downloadGradedSheetsPdf(params: {
     doc.setTextColor(219, 234, 254);
     doc.text(quizTitle, marginX + 3, 14.1, { maxWidth: availW - 46 });
 
-    // Right score pill on header bar
+    // Right score pill on header bar (>= 60% green, < 60% red)
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(11);
-    if (pctRounded >= 70) doc.setTextColor(74, 222, 128);
-    else if (pctRounded >= 50) doc.setTextColor(251, 191, 36);
+    if (paper.percentage >= 60) doc.setTextColor(74, 222, 128);
     else doc.setTextColor(248, 113, 113);
     doc.text(
       `${paper.correctCount}/${totalQ} (${pctRounded}%)`,
